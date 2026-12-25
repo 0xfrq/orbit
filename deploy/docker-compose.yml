@@ -1,0 +1,164 @@
+# Orbit local / single-host stack.
+# Usage: cp .env.example .env && docker compose -f deploy/docker-compose.yml up --build
+# NOTE: Docker was unavailable in the environment where this was authored; see docs/IMPLEMENTATION_STATUS.md.
+name: orbit
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: orbit
+      POSTGRES_PASSWORD: orbit
+      POSTGRES_DB: orbit
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U orbit -d orbit"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    ports:
+      - "5432:5432"
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    ports:
+      - "6379:6379"
+
+  nats:
+    image: nats:2.10-alpine
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    volumes:
+      - natsdata:/data
+    ports:
+      - "4222:4222"
+      - "8222:8222"
+
+  migrate:
+    build:
+      context: ..
+      dockerfile: deploy/docker/service.Dockerfile
+      args:
+        SERVICE: orbit-migrate
+    env_file:
+      - ../.env
+    environment:
+      ORBIT_DATABASE_URL: postgres://orbit:orbit@postgres:5432/orbit?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/docker/service.Dockerfile
+      args:
+        SERVICE: orbit-api
+    env_file:
+      - ../.env
+    environment:
+      ORBIT_DATABASE_URL: postgres://orbit:orbit@postgres:5432/orbit?sslmode=disable
+      ORBIT_REDIS_URL: redis://redis:6379/0
+      ORBIT_NATS_URL: nats://redis:4222
+      ORBIT_AGENT_ADDR: agent:9443
+      ORBIT_CONSOLE_ORIGIN: http://localhost:5173
+      ORBIT_METRICS_ADDR: 0.0.0.0:9090
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_started
+      nats:
+        condition: service_started
+    ports:
+      - "8080:8080"
+      - "9090:9090"
+
+  worker:
+    build:
+      context: ..
+      dockerfile: deploy/docker/worker.Dockerfile
+    env_file:
+      - ../.env
+    environment:
+      ORBIT_DATABASE_URL: postgres://orbit:orbit@postgres:5432/orbit?sslmode=disable
+      ORBIT_REDIS_URL: redis://redis:6379/0
+      ORBIT_NATS_URL: nats://nats:4222
+      ORBIT_AGENT_ADDR: agent:9443
+      ORBIT_BUILD_WORKSPACE_DIR: /tmp/orbit-workspaces
+      ORBIT_METRICS_ADDR: 0.0.0.0:9090
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - workspaces:/tmp/orbit-workspaces
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      nats:
+        condition: service_started
+    ports:
+      - "9091:9090"
+
+  reconciler:
+    build:
+      context: ..
+      dockerfile: deploy/docker/service.Dockerfile
+      args:
+        SERVICE: orbit-reconciler
+    env_file:
+      - ../.env
+    environment:
+      ORBIT_DATABASE_URL: postgres://orbit:orbit@postgres:5432/orbit?sslmode=disable
+      ORBIT_REDIS_URL: redis://redis:6379/0
+      ORBIT_AGENT_ADDR: agent:9443
+      ORBIT_METRICS_ADDR: 0.0.0.0:9090
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "9092:9090"
+
+  agent:
+    build:
+      context: ..
+      dockerfile: deploy/docker/service.Dockerfile
+      args:
+        SERVICE: orbit-agent
+    env_file:
+      - ../.env
+    environment:
+      ORBIT_AGENT_LISTEN_ADDR: ":9443"
+      ORBIT_METRICS_ADDR: 0.0.0.0:9090
+      ORBIT_KUBECONFIG: /kube/config
+    volumes:
+      - ${KUBECONFIG:-~/.kube/config}:/kube/config:ro
+    ports:
+      - "9443:9443"
+
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/docker/web.Dockerfile
+    depends_on:
+      - api
+    ports:
+      - "5173:80"
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    command: ["--config.file=/etc/prometheus/prometheus.yml"]
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on:
+      - api
+    ports:
+      - "9095:9090"
+
+volumes:
+  pgdata:
+  redisdata:
+  natsdata:
+  workspaces:

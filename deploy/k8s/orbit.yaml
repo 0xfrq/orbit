@@ -1,0 +1,238 @@
+# Starter Kubernetes manifests for a single-environment Orbit installation.
+# NOT applied/verified in the build environment (no cluster or kubectl available).
+# Replace images, domains, storage, TLS secrets and production ORBIT_* values before use.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: orbit-system
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: orbit-config
+  namespace: orbit-system
+type: Opaque
+stringData:
+  ORBIT_DATABASE_URL: "postgres://orbit:CHANGE_ME@postgres.example.internal:5432/orbit?sslmode=require"
+  ORBIT_REDIS_URL: "redis://redis.example.internal:6379/0"
+  ORBIT_NATS_URL: "nats://nats.example.internal:4222"
+  ORBIT_JWT_KEYS: "replace-with-base64-key"
+  ORBIT_JWT_ACTIVE_KID: "k1"
+  ORBIT_SECRET_KEYS: "1:replace-with-base64-32-byte-key"
+  ORBIT_SECRET_ACTIVE_KEY: "1"
+  ORBIT_AGENT_TOKEN: "replace-with-agent-token"
+  ORBIT_BASE_DOMAIN: "apps.example.com"
+  ORBIT_REGISTRY_URL: "registry.example.com"
+  ORBIT_IMAGE_PREFIX: "registry.example.com/orbit"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orbit-api
+  namespace: orbit-system
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: orbit-api }
+  template:
+    metadata:
+      labels: { app: orbit-api }
+    spec:
+      containers:
+        - name: api
+          image: registry.example.com/orbit/api:latest
+          ports:
+            - { containerPort: 8080, name: http }
+            - { containerPort: 9090, name: metrics }
+          envFrom:
+            - secretRef: { name: orbit-config }
+          env:
+            - { name: ORBIT_ENV, value: production }
+            - { name: ORBIT_HTTP_ADDR, value: ":8080" }
+            - { name: ORBIT_METRICS_ADDR, value: ":9090" }
+            - { name: ORBIT_COOKIE_SECURE, value: "true" }
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: orbit-api
+  namespace: orbit-system
+spec:
+  selector: { app: orbit-api }
+  ports:
+    - { name: http, port: 80, targetPort: http }
+    - { name: metrics, port: 9090, targetPort: metrics }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orbit-worker
+  namespace: orbit-system
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: orbit-worker }
+  template:
+    metadata:
+      labels: { app: orbit-worker }
+    spec:
+      containers:
+        - name: worker
+          image: registry.example.com/orbit/worker:latest
+          envFrom:
+            - secretRef: { name: orbit-config }
+          env:
+            - { name: ORBIT_ENV, value: production }
+            - { name: ORBIT_AGENT_ADDR, value: "orbit-agent.orbit-system.svc:9443" }
+            - { name: ORBIT_METRICS_ADDR, value: ":9090" }
+          volumeMounts:
+            - { name: workspaces, mountPath: /tmp/orbit-workspaces }
+      volumes:
+        - name: workspaces
+          emptyDir: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orbit-reconciler
+  namespace: orbit-system
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: orbit-reconciler }
+  template:
+    metadata:
+      labels: { app: orbit-reconciler }
+    spec:
+      containers:
+        - name: reconciler
+          image: registry.example.com/orbit/reconciler:latest
+          envFrom:
+            - secretRef: { name: orbit-config }
+          env:
+            - { name: ORBIT_ENV, value: production }
+            - { name: ORBIT_AGENT_ADDR, value: "orbit-agent.orbit-system.svc:9443" }
+            - { name: ORBIT_METRICS_ADDR, value: ":9090" }
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: orbit-agent
+  namespace: orbit-system
+---
+# The agent manages per-environment namespaces and workloads cluster-wide.
+# Tighten this ClusterRole for your threat model. Kubernetes RBAC cannot scope
+# secret access by label, so treat the agent as privileged infrastructure.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: orbit-agent
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "services", "configmaps", "secrets", "serviceaccounts", "resourcequotas"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses", "networkpolicies"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: orbit-agent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: orbit-agent
+subjects:
+  - kind: ServiceAccount
+    name: orbit-agent
+    namespace: orbit-system
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orbit-agent
+  namespace: orbit-system
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: orbit-agent }
+  template:
+    metadata:
+      labels: { app: orbit-agent }
+    spec:
+      serviceAccountName: orbit-agent
+      containers:
+        - name: agent
+          image: registry.example.com/orbit/agent:latest
+          envFrom:
+            - secretRef: { name: orbit-config }
+          env:
+            - { name: ORBIT_ENV, value: production }
+            - { name: ORBIT_AGENT_LISTEN_ADDR, value: ":9443" }
+            - { name: ORBIT_METRICS_ADDR, value: ":9090" }
+            - { name: ORBIT_AGENT_TLS_CERT, value: "/tls/tls.crt" }
+            - { name: ORBIT_AGENT_TLS_KEY, value: "/tls/tls.key" }
+            - { name: ORBIT_AGENT_TLS_CA, value: "/tls/ca.crt" }
+          volumeMounts:
+            - { name: tls, mountPath: /tls, readOnly: true }
+          ports:
+            - { containerPort: 9443, name: grpc }
+            - { containerPort: 9090, name: metrics }
+      volumes:
+        - name: tls
+          secret:
+            secretName: orbit-agent-tls
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: orbit-agent
+  namespace: orbit-system
+spec:
+  selector: { app: orbit-agent }
+  ports:
+    - { name: grpc, port: 9443, targetPort: grpc }
+    - { name: metrics, port: 9090, targetPort: metrics }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orbit-web
+  namespace: orbit-system
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: orbit-web }
+  template:
+    metadata:
+      labels: { app: orbit-web }
+    spec:
+      containers:
+        - name: web
+          image: registry.example.com/orbit/web:latest
+          ports:
+            - { containerPort: 80, name: http }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: orbit-web
+  namespace: orbit-system
+spec:
+  selector: { app: orbit-web }
+  ports:
+    - { name: http, port: 80, targetPort: http }

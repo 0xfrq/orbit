@@ -1,0 +1,27 @@
+# dependencies / build output
+/go/bin/
+/bin/
+/dist/
+/web/node_modules/
+/web/dist/
+*.test
+*.out
+coverage.*
+
+# local env & secrets
+.env
+.env.local
+*.pem
+*.key
+credentials.json
+.orbit.json
+
+# tooling / editor
+.idea/
+.vscode/
+.DS_Store
+build.log
+*.log
+tmp/
+.tmp/
+.swarm/

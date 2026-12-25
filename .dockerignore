@@ -1,0 +1,9 @@
+.git
+.github
+web/node_modules
+web/dist
+bin
+dist
+*.log
+.env
+.orbit.json

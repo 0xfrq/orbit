@@ -1,0 +1,21 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: orbit-api
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["api:9090"]
+  - job_name: orbit-worker
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["worker:9090"]
+  - job_name: orbit-reconciler
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["reconciler:9090"]
+  - job_name: orbit-agent
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["agent:9090"]

@@ -1,0 +1,164 @@
+syntax = "proto3";
+
+package orbit.agent.v1;
+
+option go_package = "github.com/orbit-platform/orbit/gen/agent/v1;agentv1";
+
+// DeploymentAgent is the authenticated internal gRPC API of orbit-agent. It
+// applies Kubernetes workloads for one application/environment and reports
+// observed status, logs and runtime events. Requests carry only Orbit IDs;
+// the agent derives deterministic resource names and never exposes arbitrary
+// Kubernetes access.
+service DeploymentAgent {
+  rpc ApplyDeployment(ApplyDeploymentRequest) returns (ApplyDeploymentResponse);
+  rpc RollbackDeployment(RollbackDeploymentRequest) returns (ApplyDeploymentResponse);
+  rpc GetDeploymentStatus(GetDeploymentStatusRequest) returns (GetDeploymentStatusResponse);
+  rpc ScaleDeployment(ScaleDeploymentRequest) returns (ScaleDeploymentResponse);
+  rpc DeleteApplication(DeleteApplicationRequest) returns (DeleteApplicationResponse);
+  rpc StreamDeploymentEvents(StreamDeploymentEventsRequest) returns (stream DeploymentEvent);
+  rpc GetApplicationLogs(GetApplicationLogsRequest) returns (stream LogChunk);
+}
+
+message ApplicationRef {
+  string organization_id = 1;
+  string project_id = 2;
+  string environment_id = 3;
+  string application_id = 4;
+  string application_slug = 5;
+  string environment_slug = 6;
+}
+
+message RuntimeSpec {
+  string image_digest = 1; // authoritative immutable sha256:... digest
+  string image_ref = 2;    // informational registry/repo:tag
+  int32 port = 3;
+  int32 replicas = 4;
+  string cpu_request = 5;
+  string cpu_limit = 6;
+  string memory_request = 7;
+  string memory_limit = 8;
+  string readiness_path = 9;
+  string liveness_path = 10;
+  string startup_path = 11;
+  int32 startup_failure_threshold = 12;
+  int32 startup_period_seconds = 13;
+  map<string, string> variables = 14;
+  map<string, string> secrets = 15;
+  string release_id = 16; // deployment ID used as pod template rollout token
+}
+
+message ApplyDeploymentRequest {
+  string operation_id = 1;
+  ApplicationRef app = 2;
+  RuntimeSpec spec = 3;
+  string ingress_host = 4;
+  string ingress_class = 5;
+}
+
+message ApplyDeploymentResponse {
+  bool applied = 1;
+  string namespace = 2;
+  string workload_name = 3;
+  string ingress_url = 4;
+  string message = 5;
+}
+
+message RollbackDeploymentRequest {
+  string operation_id = 1;
+  ApplicationRef app = 2;
+  string target_deployment_id = 3;
+  RuntimeSpec spec = 4;
+  string ingress_host = 5;
+  string ingress_class = 6;
+}
+
+message GetDeploymentStatusRequest {
+  ApplicationRef app = 1;
+}
+
+message PodStatus {
+  string name = 1;
+  string phase = 2;
+  bool ready = 3;
+  int32 restarts = 4;
+  bool metrics_available = 5;
+  int64 cpu_millicores = 6;
+  int64 memory_bytes = 7;
+}
+
+message GetDeploymentStatusResponse {
+  bool exists = 1;
+  bool ready = 2;
+  bool failed = 3;
+  int32 desired_replicas = 4;
+  int32 spec_replicas = 5;
+  int32 observed_replicas = 6;
+  int32 ready_replicas = 7;
+  int32 available_replicas = 8;
+  int32 updated_replicas = 9;
+  string message = 10;
+  repeated string conditions = 11;
+  string ingress_url = 12;
+  string namespace = 13;
+  string workload_name = 14;
+  repeated PodStatus pods = 15;
+  bool metrics_available = 16;
+  string metrics_message = 17;
+  int64 cpu_millicores = 18;
+  int64 memory_bytes = 19;
+  int64 observed_at_unix = 20;
+  bytes observed_state = 21;
+}
+
+message ScaleDeploymentRequest {
+  string operation_id = 1;
+  ApplicationRef app = 2;
+  int32 replicas = 3;
+}
+
+message ScaleDeploymentResponse {
+  bool scaled = 1;
+  int32 replicas = 2;
+  string message = 3;
+}
+
+message DeleteApplicationRequest {
+  string operation_id = 1;
+  ApplicationRef app = 2;
+}
+
+message DeleteApplicationResponse {
+  bool deleted = 1;
+  string message = 2;
+}
+
+message StreamDeploymentEventsRequest {
+  ApplicationRef app = 1;
+  int32 interval_seconds = 2;
+}
+
+message DeploymentEvent {
+  string type = 1; // snapshot | changed
+  bool ready = 2;
+  bool failed = 3;
+  int32 spec_replicas = 4;
+  int32 available_replicas = 5;
+  int32 ready_replicas = 6;
+  string message = 7;
+  int64 occurred_at_unix = 8;
+  bytes observed_state = 9;
+}
+
+message GetApplicationLogsRequest {
+  ApplicationRef app = 1;
+  int32 tail_lines = 2;
+  int64 since_unix_seconds = 3;
+  string pod_name = 4;
+  bool follow = 5;
+}
+
+message LogChunk {
+  string pod_name = 1;
+  string message = 2;
+  int64 timestamp_unix_nanos = 3;
+}

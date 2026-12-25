@@ -1,0 +1,931 @@
+openapi: 3.1.0
+info:
+  title: Orbit API
+  version: 0.1.0
+  description: |
+    HTTP API for the Orbit self-hosted PaaS control plane.
+
+    Authentication uses short-lived HS256 bearer access tokens. Browsers keep the
+    rotating refresh token in an HttpOnly cookie (path /api/v1/auth); cookie-based
+    POST /auth/refresh and /auth/logout require the header X-Orbit-CSRF: orbit-console.
+    CLI clients send X-Orbit-Client: cli to receive refresh tokens in JSON.
+
+    Errors use a consistent envelope: { "error": { "code": "...", "message": "...", "fields": { ... } } }.
+servers:
+  - url: http://localhost:8080
+    description: Local API
+tags:
+  - name: Auth
+  - name: Organizations
+  - name: Projects
+  - name: Repositories
+  - name: Applications
+  - name: Environments
+  - name: Deployments
+  - name: Runtime
+paths:
+  /healthz:
+    get:
+      summary: Liveness
+      security: []
+      responses:
+        "200": { description: OK }
+  /readyz:
+    get:
+      summary: Readiness (checks database ping)
+      security: []
+      responses:
+        "200": { description: Ready }
+        "503": { description: Not ready }
+  /api/v1/auth/register:
+    post:
+      tags: [Auth]
+      summary: Register a user and personal organization
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, display_name]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, minLength: 12, maxLength: 128 }
+                display_name: { type: string, maxLength: 100 }
+      responses:
+        "201":
+          description: Account created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthResult" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/auth/login:
+    post:
+      tags: [Auth]
+      summary: Sign in
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        "200":
+          description: Signed in
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthResult" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /api/v1/auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Rotate refresh token and obtain a new access token
+      description: Send the refresh token in the JSON body (X-Orbit-Client cli) or rely on the HttpOnly cookie with X-Orbit-CSRF orbit-console.
+      security: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                refresh_token: { type: string }
+      responses:
+        "200":
+          description: Refreshed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthResult" }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/v1/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke a refresh session
+      security: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                refresh_token: { type: string }
+      responses:
+        "204": { description: Logged out }
+  /api/v1/auth/me:
+    get:
+      tags: [Auth]
+      summary: Current profile and organization memberships
+      responses:
+        "200":
+          description: Profile
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Profile" }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/v1/auth/password:
+    post:
+      tags: [Auth]
+      summary: Change password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, new_password]
+              properties:
+                current_password: { type: string }
+                new_password: { type: string, minLength: 12, maxLength: 128 }
+      responses:
+        "204": { description: Password changed }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/v1/organizations:
+    get:
+      tags: [Organizations]
+      summary: List organizations the caller belongs to
+      responses:
+        "200":
+          description: Organizations
+          content:
+            application/json:
+              schema: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/Organization" } } } }
+    post:
+      tags: [Organizations]
+      summary: Create an organization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [name], properties: { name: { type: string, maxLength: 100 } } }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Organization" }
+  /api/v1/organizations/{orgID}:
+    parameters:
+      - $ref: "#/components/parameters/orgID"
+    get:
+      tags: [Organizations]
+      summary: Get organization
+      responses:
+        "200": { description: Organization, content: { application/json: { schema: { $ref: "#/components/schemas/Organization" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [Organizations]
+      summary: Update organization
+      responses:
+        "200": { description: Updated }
+  /api/v1/organizations/{orgID}/members:
+    parameters:
+      - $ref: "#/components/parameters/orgID"
+    get:
+      tags: [Organizations]
+      summary: List members
+      responses:
+        "200": { description: Members }
+    post:
+      tags: [Organizations]
+      summary: Add a member by email with a role
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [email, role], properties: { email: { type: string, format: email }, role: { type: string, enum: [owner, admin, developer, viewer] } } }
+      responses:
+        "201": { description: Member added }
+        "403": { $ref: "#/components/responses/Error" }
+  /api/v1/projects:
+    get:
+      tags: [Projects]
+      summary: List projects visible to the caller
+      parameters:
+        - { name: organization_id, in: query, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Paginated projects
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ListResponse"
+                  - type: object
+                    properties:
+                      items: { type: array, items: { $ref: "#/components/schemas/Project" } }
+    post:
+      tags: [Projects]
+      summary: Create a project with default environments (production, staging, development)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [organization_id, name]
+              properties:
+                organization_id: { type: string, format: uuid }
+                name: { type: string, maxLength: 80 }
+                description: { type: string, maxLength: 500 }
+      responses:
+        "201":
+          description: Created project with environments
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProjectDetail" }
+        "403": { $ref: "#/components/responses/Error" }
+  /api/v1/projects/{projectID}:
+    parameters:
+      - name: projectID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Projects]
+      summary: Get project with environments
+      responses:
+        "200":
+          description: Project
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProjectDetail" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [Projects]
+      summary: Update project name or description
+      responses:
+        "200": { description: Updated }
+    delete:
+      tags: [Projects]
+      summary: Delete project (cleans up runtime resources)
+      responses:
+        "204": { description: Deleted }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/projects/{projectID}/environments:
+    parameters:
+      - name: projectID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Environments]
+      summary: List environments
+      responses:
+        "200": { description: Environments }
+    post:
+      tags: [Environments]
+      summary: Create environment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 100 }
+                slug: { type: string, maxLength: 30 }
+      responses:
+        "201":
+          description: Created environment
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Environment" }
+  /api/v1/projects/{projectID}/applications:
+    parameters:
+      - name: projectID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Applications]
+      summary: List applications in a project
+      responses:
+        "200":
+          description: Applications
+          content:
+            application/json:
+              schema: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/Application" } } } }
+    post:
+      tags: [Applications]
+      summary: Create application
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 100 }
+                repository_id: { type: string, format: uuid, nullable: true }
+                default_branch: { type: string, maxLength: 120 }
+                build_configuration: { type: object }
+                runtime_configuration: { type: object }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Application" }
+  /api/v1/applications/{applicationID}:
+    parameters:
+      - name: applicationID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Applications]
+      summary: Get application
+      responses:
+        "200":
+          description: Application
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Application" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [Applications]
+      summary: Update application
+      responses:
+        "200": { description: Updated }
+    delete:
+      tags: [Applications]
+      summary: Delete application and clean up runtime resources
+      responses:
+        "204": { description: Deleted }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/organizations/{organizationID}/repositories:
+    parameters:
+      - $ref: "#/components/parameters/orgID"
+    get:
+      tags: [Repositories]
+      summary: List repositories connected to the organization
+      responses:
+        "200":
+          description: Repositories
+          content:
+            application/json:
+              schema: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/Repository" } } } }
+    post:
+      tags: [Repositories]
+      summary: Connect a repository
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [repository]
+              properties:
+                repository: { type: string, description: "owner/name" }
+                default_branch: { type: string }
+                installation_id: { type: string }
+                access_token: { type: string, description: "Write-only; encrypted at rest and never returned" }
+      responses:
+        "201":
+          description: Repository
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Repository" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+  /api/v1/environments/{environmentID}/variables:
+    parameters:
+      - $ref: "#/components/parameters/envID"
+    get:
+      tags: [Environments]
+      summary: List variable and secret names (values are never returned)
+      responses:
+        "200":
+          description: Entries
+          content:
+            application/json:
+              schema: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/VariableEntry" } } } }
+    put:
+      tags: [Environments]
+      summary: Upsert variables and/or secrets
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                variables: { type: object, additionalProperties: { type: string } }
+                secrets: { type: object, additionalProperties: { type: string } }
+      responses:
+        "200": { description: Updated entries }
+        "400": { $ref: "#/components/responses/ValidationError" }
+  /api/v1/environments/{environmentID}/variables/{name}:
+    parameters:
+      - $ref: "#/components/parameters/envID"
+      - { name: name, in: path, required: true, schema: { type: string } }
+    delete:
+      tags: [Environments]
+      summary: Delete a variable or secret
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/applications/{applicationID}/deployments:
+    parameters:
+      - $ref: "#/components/parameters/appID"
+    get:
+      tags: [Deployments]
+      summary: List deployments for an application
+      parameters:
+        - { name: environment_id, in: query, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Paginated deployments
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ListResponse"
+                  - type: object
+                    properties:
+                      items: { type: array, items: { $ref: "#/components/schemas/Deployment" } }
+    post:
+      tags: [Deployments]
+      summary: Queue a deployment
+      parameters:
+        - { name: Idempotency-Key, in: header, schema: { type: string, maxLength: 200 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [environment_id]
+              properties:
+                environment_id: { type: string, format: uuid }
+                branch: { type: string, maxLength: 120 }
+                commit_sha: { type: string, pattern: "^[0-9a-fA-F]{40}$" }
+      responses:
+        "201":
+          description: Queued deployment
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Deployment" }
+        "200":
+          description: Replayed idempotent request
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Deployment" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /api/v1/applications/{applicationID}/rollback:
+    parameters:
+      - $ref: "#/components/parameters/appID"
+    post:
+      tags: [Deployments]
+      summary: Queue a rollback deployment to a previous RUNNING release
+      parameters:
+        - { name: Idempotency-Key, in: header, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [environment_id]
+              properties:
+                environment_id: { type: string, format: uuid }
+                target_deployment_id: { type: string, format: uuid }
+      responses:
+        "201":
+          description: Rollback queued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Deployment" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/deployments/{deploymentID}:
+    parameters:
+      - $ref: "#/components/parameters/depID"
+    get:
+      tags: [Deployments]
+      summary: Get deployment
+      responses:
+        "200":
+          description: Deployment
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Deployment" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/deployments/{deploymentID}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/depID"
+    post:
+      tags: [Deployments]
+      summary: Request cancellation of a non-settled deployment
+      responses:
+        "202":
+          description: Cancellation requested
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Deployment" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/deployments/{deploymentID}/events:
+    parameters:
+      - $ref: "#/components/parameters/depID"
+    get:
+      tags: [Deployments]
+      summary: List deployment lifecycle events (incremental)
+      parameters:
+        - { name: after_seq, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500 } }
+      responses:
+        "200":
+          description: Events and next cursor
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/DeploymentEvent" } }
+                  next_seq: { type: integer }
+  /api/v1/deployments/{deploymentID}/logs:
+    parameters:
+      - $ref: "#/components/parameters/depID"
+    get:
+      tags: [Deployments]
+      summary: List stored build/deploy log lines
+      parameters:
+        - { name: after_id, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: tail, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500 } }
+      responses:
+        "200":
+          description: Log lines and next id
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/LogLine" } }
+                  next_id: { type: integer }
+  /api/v1/deployments/{deploymentID}/stream:
+    parameters:
+      - $ref: "#/components/parameters/depID"
+    get:
+      tags: [Deployments]
+      summary: Live SSE stream of deployment snapshot, events and logs
+      description: |
+        text/event-stream. Named events: deployment (Deployment snapshot), event (DeploymentEvent),
+        log (LogLine), done ({status, after_seq, after_log}) and error ({code, message}).
+        Requires Authorization header (use fetch streaming, not EventSource).
+      parameters:
+        - { name: after_seq, in: query, schema: { type: integer } }
+        - { name: after_log, in: query, schema: { type: integer } }
+        - { name: tail, in: query, schema: { type: integer } }
+      responses:
+        "200":
+          description: SSE stream
+          content:
+            text/event-stream:
+              schema: { type: string }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/v1/applications/{applicationID}/runtime:
+    parameters:
+      - $ref: "#/components/parameters/appID"
+    get:
+      tags: [Runtime]
+      summary: Runtime overview for an application in an environment
+      parameters:
+        - { name: environment_id, in: query, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Runtime view; live_error explains unavailable agent
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RuntimeView" }
+  /api/v1/applications/{applicationID}/runtime/metrics:
+    parameters:
+      - $ref: "#/components/parameters/appID"
+    get:
+      tags: [Runtime]
+      summary: Recorded runtime metric samples
+      parameters:
+        - { name: environment_id, in: query, required: true, schema: { type: string, format: uuid } }
+        - { name: hours, in: query, schema: { type: integer, minimum: 1, maximum: 168, default: 24 } }
+      responses:
+        "200":
+          description: Samples (empty with metrics_available false when none exist)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  application_id: { type: string, format: uuid }
+                  environment_id: { type: string, format: uuid }
+                  hours: { type: integer }
+                  metrics_available: { type: boolean }
+                  message: { type: string }
+                  samples:
+                    type: array
+                    items: { $ref: "#/components/schemas/MetricSample" }
+  /api/v1/applications/{applicationID}/scale:
+    parameters:
+      - $ref: "#/components/parameters/appID"
+    post:
+      tags: [Runtime]
+      summary: Scale the running workload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [environment_id, replicas]
+              properties:
+                environment_id: { type: string, format: uuid }
+                replicas: { type: integer, minimum: 0, maximum: 50 }
+      responses:
+        "202": { description: Scaled }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/applications/{applicationID}/restart:
+    parameters:
+      - $ref: "#/components/parameters/appID"
+    post:
+      tags: [Runtime]
+      summary: Rolling restart the running workload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [environment_id]
+              properties:
+                environment_id: { type: string, format: uuid }
+      responses:
+        "202": { description: Restart applied }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/applications/{applicationID}/runtime/logs:
+    parameters:
+      - $ref: "#/components/parameters/appID"
+    get:
+      tags: [Runtime]
+      summary: Stream application container logs (SSE via fetch)
+      parameters:
+        - { name: environment_id, in: query, required: true, schema: { type: string, format: uuid } }
+        - { name: tail, in: query, schema: { type: integer, default: 200, maximum: 2000 } }
+        - { name: pod, in: query, schema: { type: string } }
+        - { name: follow, in: query, schema: { type: boolean } }
+      responses:
+        "200":
+          description: "SSE: event log data {pod_name, message, timestamp_nanos}; event unavailable on stream end"
+          content:
+            text/event-stream:
+              schema: { type: string }
+        "409": { $ref: "#/components/responses/Error" }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    orgID:
+      name: orgID
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    envID:
+      name: environmentID
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    appID:
+      name: applicationID
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    depID:
+      name: deploymentID
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+  responses:
+    Error:
+      description: Error envelope
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    ValidationError:
+      description: Validation failed
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string }
+            message: { type: string }
+            fields: { type: object, additionalProperties: { type: string } }
+    ListResponse:
+      type: object
+      properties:
+        items: { type: array, items: {} }
+        next_cursor: { type: [string, "null"] }
+    User:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        display_name: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    OrganizationRef:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        slug: { type: string }
+        role: { type: string, enum: [owner, admin, developer, viewer] }
+    Profile:
+      allOf:
+        - $ref: "#/components/schemas/User"
+        - type: object
+          properties:
+            organizations:
+              type: array
+              items: { $ref: "#/components/schemas/OrganizationRef" }
+    AuthResult:
+      type: object
+      properties:
+        user: { $ref: "#/components/schemas/User" }
+        organization: { $ref: "#/components/schemas/OrganizationRef" }
+        access_token: { type: string }
+        token_type: { type: string, example: Bearer }
+        expires_in: { type: integer }
+        refresh_token: { type: string, description: Only returned to CLI clients }
+        refresh_expires_at: { type: string, format: date-time }
+    Organization:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        slug: { type: string }
+        role: { type: string, enum: [owner, admin, developer, viewer] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    Project:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        organization_id: { type: string, format: uuid }
+        name: { type: string }
+        slug: { type: string }
+        description: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    Environment:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        name: { type: string }
+        slug: { type: string }
+        created_at: { type: string, format: date-time }
+    ProjectDetail:
+      allOf:
+        - $ref: "#/components/schemas/Project"
+        - type: object
+          properties:
+            environments:
+              type: array
+              items: { $ref: "#/components/schemas/Environment" }
+    Repository:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        organization_id: { type: string, format: uuid }
+        provider: { type: string }
+        repository: { type: string }
+        installation_id: { type: string }
+        default_branch: { type: string }
+        credential_configured: { type: boolean }
+        credential_hint: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    Application:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        name: { type: string }
+        slug: { type: string }
+        repository_id: { type: [string, "null"], format: uuid }
+        repository: { type: object }
+        default_branch: { type: string }
+        build_configuration: { type: object }
+        runtime_configuration: { type: object }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    VariableEntry:
+      type: object
+      properties:
+        name: { type: string }
+        kind: { type: string, enum: [variable, secret] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    DeploymentStatus:
+      type: string
+      enum:
+        - QUEUED
+        - FETCHING_SOURCE
+        - BUILDING
+        - PUSHING_IMAGE
+        - DEPLOYING
+        - WAITING_FOR_READINESS
+        - RUNNING
+        - FAILED
+        - CANCELLING
+        - CANCELLED
+        - ROLLING_BACK
+        - ROLLED_BACK
+    Deployment:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        application_id: { type: string, format: uuid }
+        environment_id: { type: string, format: uuid }
+        release_number: { type: integer }
+        kind: { type: string, enum: [deploy, rollback, restart] }
+        status: { $ref: "#/components/schemas/DeploymentStatus" }
+        status_reason: { type: string }
+        branch: { type: string }
+        commit_sha: { type: string }
+        commit_message: { type: string }
+        image_ref: { type: string }
+        image_digest: { type: string }
+        desired_state: { type: object }
+        observed_state: { type: object }
+        rollback_of: { type: [string, "null"], format: uuid }
+        supersedes_id: { type: [string, "null"], format: uuid }
+        ingress_url: { type: string }
+        requested_by_kind: { type: string }
+        started_at: { type: [string, "null"], format: date-time }
+        completed_at: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    DeploymentEvent:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        seq: { type: integer }
+        event_type: { type: string }
+        message: { type: string }
+        metadata: { type: object }
+        created_at: { type: string, format: date-time }
+    LogLine:
+      type: object
+      properties:
+        id: { type: integer }
+        stream: { type: string, enum: [build, deploy, system] }
+        message: { type: string }
+        created_at: { type: string, format: date-time }
+    MetricSample:
+      type: object
+      properties:
+        sampled_at: { type: string, format: date-time }
+        cpu_millicores: { type: integer }
+        memory_bytes: { type: integer }
+        ready_replicas: { type: integer }
+        desired_replicas: { type: integer }
+    RuntimeView:
+      type: object
+      properties:
+        application_id: { type: string, format: uuid }
+        environment_id: { type: string, format: uuid }
+        current_deployment:
+          oneOf:
+            - $ref: "#/components/schemas/Deployment"
+            - type: "null"
+        desired_replicas: { type: integer }
+        runtime_status: { type: object }
+        runtime_updated_at: { type: string, format: date-time }
+        live_status: { type: object }
+        live_error: { type: string }
+security:
+  - bearerAuth: []
